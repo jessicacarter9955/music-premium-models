@@ -1,0 +1,54 @@
+name: HeartMuLa CPU feasibility
+on:
+  push:
+    paths:
+      - '.github/workflows/model-inference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CUDA_VISIBLE_DEVICES: ''
+      OMP_NUM_THREADS: '4'
+      GIT_LFS_SKIP_SMUDGE: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install CPU dependencies and weights
+        run: |
+          mkdir -p evidence
+          (nproc; free -h; df -h .) | tee evidence/resources.txt
+          git clone --depth 1 https://github.com/HeartMuLa/heartlib.git upstream
+          git -C upstream rev-parse HEAD | tee evidence/commit.txt
+          pip install --no-cache-dir torch==2.7.1 torchvision==0.22.1 torchaudio==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install --no-cache-dir -e upstream huggingface_hub
+          python -c "import torch; assert not torch.cuda.is_available()"
+          cd upstream
+          hf download HeartMuLa/HeartMuLaGen --local-dir ./ckpt
+          hf download HeartMuLa/HeartMuLa-oss-3B-happy-new-year --local-dir ./ckpt/HeartMuLa-oss-3B
+          hf download HeartMuLa/HeartCodec-oss-20260123 --local-dir ./ckpt/HeartCodec-oss
+          du -sh ckpt
+      - name: Generate original short music clip
+        run: |
+          cd upstream
+          printf '[Verse]\nMorning comes with golden light\nWe will sing into the night\n' > original.txt
+          printf 'pop,acoustic,happy,guitar' > tags.txt
+          /usr/bin/time -v python examples/run_music_generation.py --model_path ./ckpt --version 3B --lyrics original.txt --tags tags.txt --max_audio_length_ms 10000 --mula_device cpu --codec_device cpu --lazy_load true --save_path ../evidence/heartmula.mp3 2>&1 | tee ../evidence/metrics.txt
+          test -s ../evidence/heartmula.mp3
+          ffprobe -v error -show_entries format=duration,size -of json ../evidence/heartmula.mp3
+      - name: Final resource snapshot
+        if: always()
+        run: (free -h; df -h .) | tee evidence/resources-final.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: inference-evidence
+          path: evidence/
+          retention-days: 3
